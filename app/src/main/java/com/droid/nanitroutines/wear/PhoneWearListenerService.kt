@@ -3,7 +3,11 @@ package com.droid.nanitroutines.wear
 import android.content.Context
 import com.droid.nanitroutines.AppContainer
 import com.droid.nanitroutines.domain.model.RoutineType
+import com.droid.nanitroutines.domain.model.StepStatus
 import com.droid.nanitroutines.widget.RoutineWidgetProvider
+import com.google.android.gms.wearable.DataEvent
+import com.google.android.gms.wearable.DataEventBuffer
+import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
@@ -22,6 +26,7 @@ class PhoneWearListenerService : WearableListenerService() {
         const val PATH_RUN_ROUTINE = "/nanit_routines/run_routine"
         const val PATH_ROUTINE_RESULT = "/nanit_routines/routine_result"
         const val PATH_AUTH_SYNC = "/nanit_routines/auth_sync"
+        const val PATH_TOKEN_UPDATE = "/nanit_routines/token_update"
 
         /**
          * Pushes the phone's authenticated Nanit token & device UIDs to the paired Pixel Watch
@@ -30,7 +35,7 @@ class PhoneWearListenerService : WearableListenerService() {
         suspend fun syncCredentialsToWatch(context: Context) {
             try {
                 val appCtx = context.applicationContext
-                val container = AppContainer(appCtx)
+                val container = AppContainer.getInstance(appCtx)
                 val validToken = container.authApi.ensureValidAccessToken(container.tokenStore)
                     .getOrDefault(container.tokenStore.accessToken)
                 val device = container.tokenStore.getSelectedDevice()
@@ -73,8 +78,48 @@ class PhoneWearListenerService : WearableListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    override fun onDataChanged(dataEvents: DataEventBuffer) {
+        super.onDataChanged(dataEvents)
+        val container = AppContainer.getInstance(applicationContext)
+        for (event in dataEvents) {
+            if (event.type == DataEvent.TYPE_CHANGED && event.dataItem.uri.path == PATH_TOKEN_UPDATE) {
+                val map = DataMapItem.fromDataItem(event.dataItem).dataMap
+                val accessToken = map.getString("access_token").orEmpty()
+                val refreshToken = map.getString("refresh_token").orEmpty()
+                val updatedAt = map.getLong("updated_at", 0L)
+                if (accessToken.isNotBlank() && updatedAt >= container.tokenStore.accessTokenTimestampMillis) {
+                    container.tokenStore.saveTokens(
+                        newAccessToken = accessToken,
+                        newRefreshToken = refreshToken,
+                        nowMillis = if (updatedAt > 0L) updatedAt else System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+    }
+
     override fun onMessageReceived(messageEvent: MessageEvent) {
         super.onMessageReceived(messageEvent)
+
+        if (messageEvent.path == PATH_TOKEN_UPDATE) {
+            try {
+                val json = JSONObject(messageEvent.data.decodeToString())
+                val accessToken = json.optString("access_token")
+                val refreshToken = json.optString("refresh_token")
+                val updatedAt = json.optLong("updated_at", System.currentTimeMillis())
+                val container = AppContainer.getInstance(applicationContext)
+                if (accessToken.isNotBlank() && updatedAt >= container.tokenStore.accessTokenTimestampMillis) {
+                    container.tokenStore.saveTokens(
+                        newAccessToken = accessToken,
+                        newRefreshToken = refreshToken,
+                        nowMillis = updatedAt
+                    )
+                }
+            } catch (_: Exception) {
+            }
+            return
+        }
+
         if (messageEvent.path != PATH_RUN_ROUTINE) return
 
         val payloadStr = messageEvent.data.decodeToString().trim()
@@ -86,7 +131,7 @@ class PhoneWearListenerService : WearableListenerService() {
         val sourceNodeId = messageEvent.sourceNodeId
 
         serviceScope.launch {
-            val container = AppContainer(applicationContext)
+            val container = AppContainer.getInstance(applicationContext)
             val config = container.tokenStore.loadRoutineConfig(routineType)
 
             val validToken = container.authApi.ensureValidAccessToken(container.tokenStore)
@@ -107,10 +152,13 @@ class PhoneWearListenerService : WearableListenerService() {
                 device = device
             )
 
-            val summary = if (report.overallSuccess) {
-                "✓ ${routineType.displayName} Active"
-            } else {
-                "✓ ${routineType.displayName} Sent"
+            val cameraFailed = report.steps.any {
+                it.stepName == "Nanit Pro Camera" && it.status == StepStatus.FAILED
+            }
+            val summary = when {
+                report.overallSuccess -> "✓ ${routineType.displayName} Active"
+                cameraFailed -> "⚠️ Camera Failed"
+                else -> "⚠️ ${routineType.displayName} Partial"
             }
             container.tokenStore.lastRoutineSummary = "$summary (from Watch)"
             RoutineWidgetProvider.refreshAllWidgets(applicationContext)

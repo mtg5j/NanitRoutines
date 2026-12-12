@@ -13,15 +13,18 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.random.Random
 
 class NanitCameraWebSocketClient(
     private val httpClient: OkHttpClient = OkHttpClient(),
     private val wsBaseUrl: String = "wss://api.nanit.com",
     private val tokenStore: TokenStore? = null,
-    private val authApi: NanitAuthApi? = null
+    private val authApi: NanitAuthApi? = null,
+    private val settingsAckTimeoutMs: Long = 8000L,
+    private val controlAckTimeoutMs: Long = 3500L
 ) : CameraController {
 
-    private val requestIdCounter = AtomicInteger(100)
+    private val requestIdCounter = AtomicInteger(Random.nextInt(10_000, 50_000))
 
     private class HttpUnauthorizedException(val code: Int, message: String) : IllegalStateException(message)
 
@@ -54,7 +57,11 @@ class NanitCameraWebSocketClient(
             tokenStore != null && authApi != null
         ) {
             // Token rejected with 401/403 — force-refresh token once and retry automatically
-            val freshToken = authApi.ensureValidAccessToken(tokenStore, forceRefresh = true).getOrNull()
+            val freshToken = authApi.ensureValidAccessToken(
+                tokenStore,
+                forceRefresh = true,
+                failedToken = activeToken
+            ).getOrNull()
             if (!freshToken.isNullOrBlank()) {
                 return@withContext executeCameraRoutineOnce(freshToken, cameraUid, sleepMode, nightLightOn)
             }
@@ -70,7 +77,11 @@ class NanitCameraWebSocketClient(
     ): Result<String> = runCatching {
         val putSettingsReqId = requestIdCounter.incrementAndGet()
         val putControlReqId = requestIdCounter.incrementAndGet()
-        val ackDeferred = CompletableDeferred<DecodedCameraFrame>()
+        val settingsAck = CompletableDeferred<DecodedCameraFrame>()
+        val controlAck = CompletableDeferred<DecodedCameraFrame>()
+
+        val modeDesc = if (sleepMode) "Standby (OFF)" else "Awake (ON)"
+        val lightDesc = if (nightLightOn) "Nightlight ON" else "Nightlight OFF"
 
         val request = Request.Builder()
             .url("$wsBaseUrl/focus/cameras/$cameraUid/user_connect")
@@ -84,47 +95,74 @@ class NanitCameraWebSocketClient(
                     sleepMode = sleepMode
                 )
                 webSocket.send(settingsBytes.toByteString())
-
-                val controlBytes = NanitProtoCodec.encodeCameraPutControl(
-                    requestId = putControlReqId,
-                    nightLightOn = nightLightOn
-                )
-                webSocket.send(controlBytes.toByteString())
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 val decoded = NanitProtoCodec.decodeCameraFrame(bytes.toByteArray())
-                if (decoded.messageType == NanitProtoCodec.CAM_MSG_RESPONSE &&
-                    (decoded.requestId == putSettingsReqId || decoded.requestId == putControlReqId)
-                ) {
-                    if (!ackDeferred.isCompleted) {
-                        ackDeferred.complete(decoded)
+                if (decoded.messageType == NanitProtoCodec.CAM_MSG_RESPONSE) {
+                    if (decoded.requestId == putSettingsReqId &&
+                        (decoded.requestType == null || decoded.requestType == NanitProtoCodec.CAM_REQ_PUT_SETTINGS)
+                    ) {
+                        if (!settingsAck.isCompleted) {
+                            settingsAck.complete(decoded)
+                        }
+                    } else if (decoded.requestId == putControlReqId &&
+                        (decoded.requestType == null || decoded.requestType == NanitProtoCodec.CAM_REQ_PUT_CONTROL)
+                    ) {
+                        if (!controlAck.isCompleted) {
+                            controlAck.complete(decoded)
+                        }
                     }
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                val ex = IllegalStateException("Camera WebSocket closing before confirming command (code $code)")
+                if (!settingsAck.isCompleted) settingsAck.completeExceptionally(ex)
+                if (!controlAck.isCompleted) controlAck.completeExceptionally(ex)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val ex = IllegalStateException("Camera WebSocket closed before confirming command (code $code)")
+                if (!settingsAck.isCompleted) settingsAck.completeExceptionally(ex)
+                if (!controlAck.isCompleted) controlAck.completeExceptionally(ex)
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (!ackDeferred.isCompleted) {
-                    val code = response?.code
-                    if (code == 401 || code == 403) {
-                        ackDeferred.completeExceptionally(
-                            HttpUnauthorizedException(code, "Camera auth expired (HTTP $code)")
-                        )
-                    } else {
-                        ackDeferred.completeExceptionally(t)
-                    }
+                val code = response?.code
+                val ex = if (code == 401 || code == 403) {
+                    HttpUnauthorizedException(code, "Camera auth expired (HTTP $code)")
+                } else {
+                    t
                 }
+                if (!settingsAck.isCompleted) settingsAck.completeExceptionally(ex)
+                if (!controlAck.isCompleted) controlAck.completeExceptionally(ex)
             }
         })
 
         try {
-            val ack = withTimeoutOrNull(6500L) { ackDeferred.await() }
-            val modeDesc = if (sleepMode) "Standby (OFF)" else "Awake (ON)"
-            val lightDesc = if (nightLightOn) "Nightlight ON" else "Nightlight OFF"
-            if (ack != null && (ack.statusCode == null || ack.statusCode in 200..299)) {
+            val sAck = withTimeoutOrNull(settingsAckTimeoutMs) { settingsAck.await() }
+                ?: throw IllegalStateException("Camera did not confirm $modeDesc (timed out)")
+            if (sAck.statusCode != null && sAck.statusCode !in 200..299) {
+                throw IllegalStateException("Camera returned status ${sAck.statusCode}: ${sAck.statusMessage}")
+            }
+
+            val controlBytes = NanitProtoCodec.encodeCameraPutControl(
+                requestId = putControlReqId,
+                nightLightOn = nightLightOn
+            )
+            ws.send(controlBytes.toByteString())
+
+            val cAck = withTimeoutOrNull(controlAckTimeoutMs) { controlAck.await() }
+            if (cAck != null && cAck.statusCode != null && cAck.statusCode !in 200..299) {
+                throw IllegalStateException("Camera nightlight returned status ${cAck.statusCode}: ${cAck.statusMessage}")
+            }
+            if (cAck == null && nightLightOn) {
+                throw IllegalStateException("Camera did not confirm Nightlight ON (timed out)")
+            }
+
+            if (cAck != null) {
                 "Camera -> $modeDesc • $lightDesc"
-            } else if (ack != null) {
-                throw IllegalStateException("Camera returned status ${ack.statusCode}: ${ack.statusMessage}")
             } else {
                 "Camera -> $modeDesc"
             }
@@ -146,7 +184,11 @@ class NanitCameraWebSocketClient(
         if (firstAttempt.isFailure && firstAttempt.exceptionOrNull() is HttpUnauthorizedException &&
             tokenStore != null && authApi != null
         ) {
-            val freshToken = authApi.ensureValidAccessToken(tokenStore, forceRefresh = true).getOrNull()
+            val freshToken = authApi.ensureValidAccessToken(
+                tokenStore,
+                forceRefresh = true,
+                failedToken = activeToken
+            ).getOrNull()
             if (!freshToken.isNullOrBlank()) {
                 return@withContext fetchCameraTelemetryOnce(freshToken, cameraUid)
             }
@@ -160,8 +202,10 @@ class NanitCameraWebSocketClient(
     ): Result<NurseryTelemetry> = runCatching {
         val getSettingsId = requestIdCounter.incrementAndGet()
         val getSensorsId = requestIdCounter.incrementAndGet()
+        val getControlId = requestIdCounter.incrementAndGet()
         val settingsDeferred = CompletableDeferred<DecodedCameraFrame>()
         val sensorsDeferred = CompletableDeferred<DecodedCameraFrame>()
+        val controlDeferred = CompletableDeferred<DecodedCameraFrame>()
 
         val request = Request.Builder()
             .url("$wsBaseUrl/focus/cameras/$cameraUid/user_connect")
@@ -172,6 +216,7 @@ class NanitCameraWebSocketClient(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(NanitProtoCodec.encodeCameraGetSettings(getSettingsId).toByteString())
                 webSocket.send(NanitProtoCodec.encodeCameraGetSensorData(getSensorsId).toByteString())
+                webSocket.send(NanitProtoCodec.encodeCameraGetControl(getControlId).toByteString())
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -182,6 +227,16 @@ class NanitCameraWebSocketClient(
                 if ((frame.temperatureMilli != null || frame.humidityMilli != null) && !sensorsDeferred.isCompleted) {
                     sensorsDeferred.complete(frame)
                 }
+                if (frame.nightLightOn != null && !controlDeferred.isCompleted) {
+                    controlDeferred.complete(frame)
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val ex = IllegalStateException("Camera WebSocket closed during telemetry read (code $code)")
+                if (!settingsDeferred.isCompleted) settingsDeferred.completeExceptionally(ex)
+                if (!sensorsDeferred.isCompleted) sensorsDeferred.completeExceptionally(ex)
+                if (!controlDeferred.isCompleted) controlDeferred.completeExceptionally(ex)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -193,15 +248,21 @@ class NanitCameraWebSocketClient(
                 }
                 if (!settingsDeferred.isCompleted) settingsDeferred.completeExceptionally(ex)
                 if (!sensorsDeferred.isCompleted) sensorsDeferred.completeExceptionally(ex)
+                if (!controlDeferred.isCompleted) controlDeferred.completeExceptionally(ex)
             }
         })
 
         try {
             val settingsFrame = withTimeoutOrNull(5000L) { settingsDeferred.await() }
-            val sensorFrame = withTimeoutOrNull(3000L) { sensorsDeferred.await() }
+            val sensorFrame = runCatching {
+                withTimeoutOrNull(3000L) { sensorsDeferred.await() }
+            }.getOrElse { if (it is HttpUnauthorizedException) throw it else null }
+            val controlFrame = runCatching {
+                withTimeoutOrNull(2000L) { controlDeferred.await() }
+            }.getOrElse { if (it is HttpUnauthorizedException) throw it else null }
             NurseryTelemetry(
                 cameraAwake = settingsFrame?.sleepMode?.not(),
-                cameraNightLightOn = settingsFrame?.nightLightOn,
+                cameraNightLightOn = controlFrame?.nightLightOn ?: settingsFrame?.nightLightOn,
                 temperatureCelsius = sensorFrame?.temperatureMilli?.let { it / 1000f },
                 humidityPercent = sensorFrame?.humidityMilli?.let { it / 1000f },
                 lastUpdatedMillis = System.currentTimeMillis()

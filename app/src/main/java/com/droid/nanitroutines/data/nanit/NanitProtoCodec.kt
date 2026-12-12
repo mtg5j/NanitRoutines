@@ -151,9 +151,28 @@ object NanitProtoCodec {
     }
 
     fun encodeCameraGetSettings(requestId: Int): ByteArray {
+        val getSettingsOut = ByteArrayOutputStream()
+        getSettingsOut.writeBoolField(1, true) // all = true
+
         val reqOut = ByteArrayOutputStream()
         reqOut.writeInt32Field(1, requestId)
         reqOut.writeInt32Field(2, CAM_REQ_GET_SETTINGS)
+        reqOut.writeBytesField(6, getSettingsOut.toByteArray())
+
+        val msgOut = ByteArrayOutputStream()
+        msgOut.writeInt32Field(1, CAM_MSG_REQUEST)
+        msgOut.writeBytesField(2, reqOut.toByteArray())
+        return msgOut.toByteArray()
+    }
+
+    fun encodeCameraGetControl(requestId: Int): ByteArray {
+        val getControlOut = ByteArrayOutputStream()
+        getControlOut.writeBoolField(2, true) // night_light = true
+
+        val reqOut = ByteArrayOutputStream()
+        reqOut.writeInt32Field(1, requestId)
+        reqOut.writeInt32Field(2, CAM_REQ_GET_CONTROL)
+        reqOut.writeBytesField(17, getControlOut.toByteArray())
 
         val msgOut = ByteArrayOutputStream()
         msgOut.writeInt32Field(1, CAM_MSG_REQUEST)

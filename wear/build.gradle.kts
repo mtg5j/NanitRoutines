@@ -13,8 +13,8 @@ android {
         applicationId = "com.droid.nanitroutines"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1002
-        versionName = "1.3.2-wear"
+        versionCode = 1004
+        versionName = "1.3.3-wear"
 
         setProperty("archivesBaseName", "NanitRoutines-wear")
 
@@ -31,7 +31,10 @@ android {
         } else {
             File(homeDir, ".cache/android-keystore")
         }
-        val keystoreFile = File(keystoreDir, "persistent.keystore")
+        val keystoreFile = System.getenv("NANIT_KEYSTORE_PATH")
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?: File(keystoreDir, "persistent.keystore")
 
         getByName("debug") {
             storeFile = keystoreFile

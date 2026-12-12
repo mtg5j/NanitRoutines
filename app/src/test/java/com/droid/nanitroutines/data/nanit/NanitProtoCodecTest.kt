@@ -107,4 +107,36 @@ class NanitProtoCodecTest {
         assertTrue(s.noSound ?: false)
         assertEquals(0.0f, s.brightness ?: 1.0f, 0.001f)
     }
+
+    @Test
+    fun `encodeCameraGetSettings includes GetSettings all true submessage on field 6`() {
+        val bytes = NanitProtoCodec.encodeCameraGetSettings(requestId = 12345)
+        val decoded = NanitProtoCodec.decodeCameraFrame(bytes)
+        assertEquals(NanitProtoCodec.CAM_MSG_REQUEST, decoded.messageType)
+        assertEquals(12345, decoded.requestId)
+        assertEquals(NanitProtoCodec.CAM_REQ_GET_SETTINGS, decoded.requestType)
+
+        // Verify raw wire payload contains Request field 6 (tag = (6 shl 3) | 2 = 0x32) with length 2 and {1: true} -> 0x08, 0x01
+        val expectedSub = byteArrayOf(0x32, 0x02, 0x08, 0x01)
+        assertTrue(
+            "Expected GetSettings(all=true) field 6 bytes in frame",
+            bytes.toList().windowed(expectedSub.size).any { it == expectedSub.toList() }
+        )
+    }
+
+    @Test
+    fun `encodeCameraGetControl encodes CAM_REQ_GET_CONTROL with night_light query on field 17`() {
+        val bytes = NanitProtoCodec.encodeCameraGetControl(requestId = 23456)
+        val decoded = NanitProtoCodec.decodeCameraFrame(bytes)
+        assertEquals(NanitProtoCodec.CAM_MSG_REQUEST, decoded.messageType)
+        assertEquals(23456, decoded.requestId)
+        assertEquals(NanitProtoCodec.CAM_REQ_GET_CONTROL, decoded.requestType)
+
+        // Field 17, wire type 2 => tag varint = (17 shl 3) | 2 = 138 = [0x8A, 0x01], length 2, {field 2 (night_light) = true} -> [0x10, 0x01]
+        val expectedSub = byteArrayOf(0x8A.toByte(), 0x01, 0x02, 0x10, 0x01)
+        assertTrue(
+            "Expected GetControl(night_light=true) field 17 bytes in frame",
+            bytes.toList().windowed(expectedSub.size).any { it == expectedSub.toList() }
+        )
+    }
 }

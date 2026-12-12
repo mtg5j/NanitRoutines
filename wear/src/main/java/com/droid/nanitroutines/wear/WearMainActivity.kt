@@ -1,5 +1,7 @@
 package com.droid.nanitroutines.wear
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -16,6 +18,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +38,22 @@ class WearMainActivity : ComponentActivity() {
         setContent {
             var status by remember {
                 mutableStateOf(WearRoutineDispatcher.getLastStatus(applicationContext))
+            }
+
+            DisposableEffect(Unit) {
+                val prefs = applicationContext.getSharedPreferences(
+                    WearRoutineDispatcher.PREFS_NAME_PUBLIC,
+                    Context.MODE_PRIVATE
+                )
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                    if (key == WearRoutineDispatcher.KEY_LAST_STATUS_PUBLIC) {
+                        status = WearRoutineDispatcher.getLastStatus(applicationContext)
+                    }
+                }
+                prefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose {
+                    prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                }
             }
 
             WearWatchScreen(

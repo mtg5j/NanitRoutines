@@ -44,12 +44,20 @@ class NanitAuthApi(
      */
     suspend fun ensureValidAccessToken(
         tokenStore: TokenStore,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        failedToken: String? = null
     ): Result<String> = refreshMutex.withLock {
         val currentAccess = tokenStore.accessToken
         val currentRefresh = tokenStore.refreshToken
 
         if (!forceRefresh && currentAccess.isNotBlank() && !tokenStore.isAccessTokenExpiredOrExpiringSoon()) {
+            return@withLock Result.success(currentAccess)
+        }
+
+        if (forceRefresh && !failedToken.isNullOrBlank() &&
+            currentAccess.isNotBlank() && currentAccess != failedToken &&
+            !tokenStore.isAccessTokenExpiredOrExpiringSoon()
+        ) {
             return@withLock Result.success(currentAccess)
         }
 

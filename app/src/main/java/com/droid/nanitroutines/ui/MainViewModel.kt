@@ -19,6 +19,7 @@ import com.droid.nanitroutines.domain.model.RoutineConfig
 import com.droid.nanitroutines.domain.model.RoutineExecutionReport
 import com.droid.nanitroutines.domain.model.RoutineStepResult
 import com.droid.nanitroutines.domain.model.RoutineType
+import com.droid.nanitroutines.domain.model.StepStatus
 import com.droid.nanitroutines.domain.usecase.ExecuteRoutineUseCase
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -536,6 +537,16 @@ class MainViewModel(
             tokenStore.lastRoutineSummary = summary
             val health = computeTokenHealthLabel()
 
+            val cameraOk = report.steps.any {
+                it.stepName == "Nanit Pro Camera" && it.status == StepStatus.SUCCESS
+            }
+            val soundLightOk = report.steps.any {
+                it.stepName == "Nanit Sound + Light" && it.status == StepStatus.SUCCESS
+            }
+            val lightsOk = report.steps.any {
+                it.stepName == "Kips Room Main Lights (Lutron)" && it.status == StepStatus.SUCCESS
+            }
+
             _uiState.update { current ->
                 current.copy(
                     isExecutingRoutine = false,
@@ -545,14 +556,26 @@ class MainViewModel(
                     isTokenHealthy = health.first,
                     tokenHealthLabel = health.second,
                     telemetry = current.telemetry.copy(
-                        cameraAwake = !config.cameraSleepMode,
-                        cameraNightLightOn = config.cameraNightLightOn,
-                        soundLightOn = config.soundLightPowerOn,
-                        activeTrack = if (config.soundLightPowerOn && config.soundEnabled) config.soundTrack else "Off",
-                        volumePercent = (config.soundVolume * 100).toInt(),
-                        brightnessPercent = if (config.soundLightPowerOn) (config.lightBrightness * 100).toInt() else 0,
-                        lutronLightsOn = config.smartLightsTurnOn,
-                        lutronBrightnessPercent = if (config.smartLightsTurnOn) 100 else 0,
+                        cameraAwake = if (cameraOk) !config.cameraSleepMode else current.telemetry.cameraAwake,
+                        cameraNightLightOn = if (cameraOk) config.cameraNightLightOn else current.telemetry.cameraNightLightOn,
+                        soundLightOn = if (soundLightOk) config.soundLightPowerOn else current.telemetry.soundLightOn,
+                        activeTrack = if (soundLightOk) {
+                            if (config.soundLightPowerOn && config.soundEnabled) config.soundTrack else "Off"
+                        } else {
+                            current.telemetry.activeTrack
+                        },
+                        volumePercent = if (soundLightOk) (config.soundVolume * 100).toInt() else current.telemetry.volumePercent,
+                        brightnessPercent = if (soundLightOk) {
+                            if (config.soundLightPowerOn) (config.lightBrightness * 100).toInt() else 0
+                        } else {
+                            current.telemetry.brightnessPercent
+                        },
+                        lutronLightsOn = if (lightsOk) config.smartLightsTurnOn else current.telemetry.lutronLightsOn,
+                        lutronBrightnessPercent = if (lightsOk) {
+                            if (config.smartLightsTurnOn) 100 else 0
+                        } else {
+                            current.telemetry.lutronBrightnessPercent
+                        },
                         lastUpdatedMillis = System.currentTimeMillis()
                     )
                 )

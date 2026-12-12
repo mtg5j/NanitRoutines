@@ -49,4 +49,15 @@ class AppContainer(context: Context) {
         smartLightController = smartLightController,
         babyDaybookLauncher = babyDaybookLauncher
     )
+
+    companion object {
+        @Volatile
+        private var instance: AppContainer? = null
+
+        fun getInstance(context: Context): AppContainer {
+            return instance ?: synchronized(this) {
+                instance ?: AppContainer(context.applicationContext).also { instance = it }
+            }
+        }
+    }
 }

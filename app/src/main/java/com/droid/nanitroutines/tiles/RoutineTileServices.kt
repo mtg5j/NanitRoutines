@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 abstract class BaseRoutineTileService(
     private val routineType: RoutineType
@@ -35,26 +36,41 @@ abstract class BaseRoutineTileService(
             updateTile()
         }
 
-        val container = AppContainer(applicationContext)
+        val container = AppContainer.getInstance(applicationContext)
         val config = container.tokenStore.loadRoutineConfig(routineType)
 
         scope.launch {
-            val validToken = container.authApi.ensureValidAccessToken(container.tokenStore)
-                .getOrDefault(container.tokenStore.accessToken)
-            val device = container.tokenStore.getSelectedDevice()
+            val report = withTimeoutOrNull(12_000L) {
+                val validToken = container.authApi.ensureValidAccessToken(container.tokenStore)
+                    .getOrDefault(container.tokenStore.accessToken)
+                var device = container.tokenStore.getSelectedDevice()
+                if ((device == null || device.cameraUid.isBlank()) && validToken.isNotBlank()) {
+                    val discovered = container.authApi.fetchBabiesAndDevices(validToken)
+                        .getOrNull()?.firstOrNull()
+                    if (discovered != null) {
+                        container.tokenStore.saveSelectedDevice(discovered)
+                        device = discovered
+                    }
+                }
 
-            val report = container.executeRoutineUseCase.execute(
-                config = config,
-                accessToken = validToken,
-                device = device
-            )
-            container.tokenStore.lastRoutineSummary = "${routineType.displayName} triggered via Quick Tile"
+                container.executeRoutineUseCase.execute(
+                    config = config,
+                    accessToken = validToken,
+                    device = device
+                )
+            }
+            val success = report?.overallSuccess == true
+            container.tokenStore.lastRoutineSummary = if (success) {
+                "${routineType.displayName} triggered via Quick Tile"
+            } else {
+                "⚠️ ${routineType.displayName} failed via Quick Tile"
+            }
             RoutineWidgetProvider.refreshAllWidgets(applicationContext)
 
             qsTile?.apply {
-                state = if (report.overallSuccess) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                state = if (success) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    subtitle = "Done"
+                    subtitle = if (success) "Done" else "Failed"
                 }
                 updateTile()
             }

@@ -38,7 +38,10 @@ class WearResultListenerService : WearableListenerService() {
                     ?: "✓ Routine Complete"
 
                 WearRoutineDispatcher.setLastStatus(applicationContext, resultText)
-                WearRoutineDispatcher.vibrateWatch(applicationContext, doublePulse = true)
+                WearRoutineDispatcher.vibrateWatch(
+                    applicationContext,
+                    doublePulse = !resultText.startsWith("⚠️")
+                )
                 TileService.getUpdater(applicationContext).requestUpdate(KipsRoomTileService::class.java)
             }
             WearRoutineDispatcher.PATH_AUTH_SYNC -> {

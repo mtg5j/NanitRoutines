@@ -59,7 +59,11 @@ class NanitSoundLightWebSocketClient(
         if (firstAttempt.isFailure && firstAttempt.exceptionOrNull() is HttpUnauthorizedException &&
             tokenStore != null && authApi != null
         ) {
-            val freshToken = authApi.ensureValidAccessToken(tokenStore, forceRefresh = true).getOrNull()
+            val freshToken = authApi.ensureValidAccessToken(
+                tokenStore,
+                forceRefresh = true,
+                failedToken = activeToken
+            ).getOrNull()
             if (!freshToken.isNullOrBlank()) {
                 return@withContext executeSoundLightRoutineOnce(freshToken, speakerUid, lanIp, payload)
             }
@@ -188,7 +192,11 @@ class NanitSoundLightWebSocketClient(
         if (firstAttempt.isFailure && firstAttempt.exceptionOrNull() is HttpUnauthorizedException &&
             tokenStore != null && authApi != null
         ) {
-            val freshToken = authApi.ensureValidAccessToken(tokenStore, forceRefresh = true).getOrNull()
+            val freshToken = authApi.ensureValidAccessToken(
+                tokenStore,
+                forceRefresh = true,
+                failedToken = activeToken
+            ).getOrNull()
             if (!freshToken.isNullOrBlank()) {
                 return@withContext fetchSoundLightTelemetryOnce(freshToken, speakerUid, lanIp)
             }

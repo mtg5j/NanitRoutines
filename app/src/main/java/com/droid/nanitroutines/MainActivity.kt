@@ -7,9 +7,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import com.droid.nanitroutines.ui.MainScreen
 import com.droid.nanitroutines.ui.MainViewModel
 import com.droid.nanitroutines.widget.RoutineWidgetProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -19,7 +21,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val container = AppContainer(applicationContext)
+        val container = AppContainer.getInstance(applicationContext)
         viewModel = ViewModelProvider(
             this,
             object : ViewModelProvider.Factory {
@@ -71,7 +73,7 @@ class MainActivity : ComponentActivity() {
         if (::viewModel.isInitialized) {
             viewModel.onAppForegrounded()
         }
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        lifecycleScope.launch(Dispatchers.IO) {
             com.droid.nanitroutines.wear.PhoneWearListenerService.syncCredentialsToWatch(applicationContext)
         }
     }

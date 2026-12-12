@@ -8,14 +8,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import android.widget.Toast
 import com.droid.nanitroutines.AppContainer
-import com.droid.nanitroutines.MainActivity
 import com.droid.nanitroutines.R
 import com.droid.nanitroutines.domain.model.RoutineType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class RoutineWidgetProvider : AppWidgetProvider() {
 
@@ -88,30 +90,47 @@ class RoutineActionReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
-        val container = AppContainer(context)
+        val appCtx = context.applicationContext
+        val container = AppContainer.getInstance(appCtx)
         val config = container.tokenStore.loadRoutineConfig(routineType)
 
         scope.launch {
             try {
                 container.tokenStore.lastRoutineSummary = "Running ${routineType.displayName}..."
-                RoutineWidgetProvider.refreshAllWidgets(context)
+                RoutineWidgetProvider.refreshAllWidgets(appCtx)
 
-                val validToken = container.authApi.ensureValidAccessToken(container.tokenStore)
-                    .getOrDefault(container.tokenStore.accessToken)
-                val device = container.tokenStore.getSelectedDevice()
+                val report = withTimeoutOrNull(8500L) {
+                    val validToken = container.authApi.ensureValidAccessToken(container.tokenStore)
+                        .getOrDefault(container.tokenStore.accessToken)
+                    var device = container.tokenStore.getSelectedDevice()
+                    if ((device == null || device.cameraUid.isBlank()) && validToken.isNotBlank()) {
+                        val discovered = container.authApi.fetchBabiesAndDevices(validToken)
+                            .getOrNull()?.firstOrNull()
+                        if (discovered != null) {
+                            container.tokenStore.saveSelectedDevice(discovered)
+                            device = discovered
+                        }
+                    }
 
-                val report = container.executeRoutineUseCase.execute(
-                    config = config,
-                    accessToken = validToken,
-                    device = device
-                )
-
-                container.tokenStore.lastRoutineSummary = if (report.overallSuccess) {
-                    "${routineType.displayName} active"
-                } else {
-                    "${routineType.displayName} triggered"
+                    container.executeRoutineUseCase.execute(
+                        config = config,
+                        accessToken = validToken,
+                        device = device
+                    )
                 }
-                RoutineWidgetProvider.refreshAllWidgets(context)
+
+                if (report != null && report.overallSuccess) {
+                    container.tokenStore.lastRoutineSummary = "${routineType.displayName} active"
+                } else {
+                    val errMsg = "⚠️ ${routineType.displayName} failed — open app"
+                    container.tokenStore.lastRoutineSummary = errMsg
+                    runCatching {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appCtx, errMsg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                RoutineWidgetProvider.refreshAllWidgets(appCtx)
             } finally {
                 pendingResult.finish()
             }

@@ -6,6 +6,7 @@ Uses Google Play Android Publisher REST API v3 with zero external pip dependenci
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,9 +20,24 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DOCS_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "../.."))
 RELEASE_OUTPUT_DIR = os.path.join(ROOT_DOCS_DIR, "Releases/NanitRoutines")
 DEFAULT_KEY_PATH = os.path.join(ROOT_DOCS_DIR, ".secrets/play-store-keys.json")
-PHONE_AAB_PATH = os.path.join(RELEASE_OUTPUT_DIR, "NanitRoutines.aab")
-WEAR_AAB_PATH = os.path.join(RELEASE_OUTPUT_DIR, "NanitRoutines-wear.aab")
+DEFAULT_PHONE_AAB_PATH = os.path.join(RELEASE_OUTPUT_DIR, "NanitRoutines.aab")
+DEFAULT_WEAR_AAB_PATH = os.path.join(RELEASE_OUTPUT_DIR, "NanitRoutines-wear.aab")
+GRADLE_PHONE_AAB_PATH = os.path.join(SCRIPT_DIR, "app/build/outputs/bundle/release/NanitRoutines-release.aab")
+GRADLE_WEAR_AAB_PATH = os.path.join(SCRIPT_DIR, "wear/build/outputs/bundle/release/NanitRoutines-wear-release.aab")
+PHONE_AAB_PATH = DEFAULT_PHONE_AAB_PATH if os.path.exists(DEFAULT_PHONE_AAB_PATH) else GRADLE_PHONE_AAB_PATH
+WEAR_AAB_PATH = DEFAULT_WEAR_AAB_PATH if os.path.exists(DEFAULT_WEAR_AAB_PATH) else GRADLE_WEAR_AAB_PATH
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
+
+
+def read_gradle_version_name(gradle_rel_path: str, fallback: str) -> str:
+    try:
+        with open(os.path.join(SCRIPT_DIR, gradle_rel_path), "r", encoding="utf-8") as f:
+            match = re.search(r'versionName\s*=\s*"([^"]+)"', f.read())
+            if match:
+                return match.group(1)
+    except OSError:
+        pass
+    return fallback
 
 
 def b64url(data: bytes) -> str:
@@ -151,6 +167,9 @@ def main():
         print(f"ERROR: Service account key not found at {key_path}")
         sys.exit(1)
 
+    phone_version_name = read_gradle_version_name("app/build.gradle.kts", "1.3.3")
+    wear_version_name = read_gradle_version_name("wear/build.gradle.kts", "1.3.3-wear")
+
     print("1. Authenticating with Google Play Android Developer API...")
     token = get_access_token(key_path)
     print("   ✓ Authenticated successfully!")
@@ -165,73 +184,86 @@ def main():
     edit_id = edit["id"]
     print(f"   ✓ Created editId = {edit_id}")
 
-    # Inspect current tracks & bundles already in the library
-    tracks_res = api_request(
-        token,
-        "GET",
-        f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}/tracks",
-    )
-    print("3. Existing tracks in Play Console:")
-    for t in tracks_res.get("tracks", []):
-        t_name = t.get("track")
-        t_releases = t.get("releases", [])
-        print(f"   - Track '{t_name}': {json.dumps(t_releases)}")
-
-    bundles_res = api_request(
-        token,
-        "GET",
-        f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}/bundles",
-    )
-    existing_codes = {int(b["versionCode"]) for b in bundles_res.get("bundles", [])}
-    print(f"   Existing uploaded bundle versionCodes in library: {sorted(existing_codes)}")
-
-    # Upload Phone AAB (or reuse if already uploaded)
-    if os.path.exists(PHONE_AAB_PATH):
-        try:
-            phone_vc = upload_bundle(token, edit_id, PHONE_AAB_PATH)
-        except RuntimeError as e:
-            if "already been used" in str(e) or "version code" in str(e).lower():
-                phone_vc = max([c for c in existing_codes if c < 1000], default=8)
-                print(f"   -> Phone versionCode {phone_vc} already in library; activating it on 'internal' track!")
-            else:
-                raise
-        update_track(
+    try:
+        # Inspect current tracks & bundles already in the library
+        tracks_res = api_request(
             token,
-            edit_id,
-            track_name="internal",
-            version_code=phone_vc,
-            release_name=f"1.3.2 ({phone_vc})",
-            notes="Nanit token auto-refresh, 2-tab UI, tap feedback, and Pixel Watch companion sync.",
+            "GET",
+            f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}/tracks",
         )
+        print("3. Existing tracks in Play Console:")
+        for t in tracks_res.get("tracks", []):
+            t_name = t.get("track")
+            t_releases = t.get("releases", [])
+            print(f"   - Track '{t_name}': {json.dumps(t_releases)}")
 
-    # Upload Wear OS AAB (or reuse if already uploaded)
-    if os.path.exists(WEAR_AAB_PATH):
-        try:
-            wear_vc = upload_bundle(token, edit_id, WEAR_AAB_PATH)
-        except RuntimeError as e:
-            if "already been used" in str(e) or "version code" in str(e).lower():
-                wear_vc = max([c for c in existing_codes if c >= 1000], default=1002)
-                print(f"   -> Wear OS versionCode {wear_vc} already in library; activating it on 'wear:internal' track!")
-            else:
-                raise
-        update_track(
+        bundles_res = api_request(
             token,
-            edit_id,
-            track_name="wear:internal",
-            version_code=wear_vc,
-            release_name=f"1.3.2-wear ({wear_vc})",
-            notes="Standalone + companion Pixel Watch Tile for 1-tap Nanit on and Nanit off routines.",
+            "GET",
+            f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}/bundles",
         )
+        existing_codes = {int(b["versionCode"]) for b in bundles_res.get("bundles", [])}
+        print(f"   Existing uploaded bundle versionCodes in library: {sorted(existing_codes)}")
 
-    print("4. Committing edit to Google Play Console...")
-    commit_res = api_request(
-        token,
-        "POST",
-        f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}:commit",
-    )
-    print("==========================================================")
-    print(f"✅ PUBLISHED SUCCESSFULLY TO GOOGLE PLAY! (Edit {commit_res.get('id')})")
-    print("==========================================================")
+        # Upload Phone AAB (or reuse if already uploaded)
+        if os.path.exists(PHONE_AAB_PATH):
+            try:
+                phone_vc = upload_bundle(token, edit_id, PHONE_AAB_PATH)
+            except RuntimeError as e:
+                if "already been used" in str(e) or "version code" in str(e).lower():
+                    phone_vc = max([c for c in existing_codes if c < 1000], default=10)
+                    print(f"   -> Phone versionCode {phone_vc} already in library; activating it on 'internal' track!")
+                else:
+                    raise
+            update_track(
+                token,
+                edit_id,
+                track_name="internal",
+                version_code=phone_vc,
+                release_name=f"{phone_version_name} ({phone_vc})",
+                notes="Fix camera ACK & timeout verification, concurrent token refresh race, Pixel Watch token rotation & error reporting, and widget/tile reliability.",
+            )
+
+        # Upload Wear OS AAB (or reuse if already uploaded)
+        if os.path.exists(WEAR_AAB_PATH):
+            try:
+                wear_vc = upload_bundle(token, edit_id, WEAR_AAB_PATH)
+            except RuntimeError as e:
+                if "already been used" in str(e) or "version code" in str(e).lower():
+                    wear_vc = max([c for c in existing_codes if c >= 1000], default=1004)
+                    print(f"   -> Wear OS versionCode {wear_vc} already in library; activating it on 'wear:internal' track!")
+                else:
+                    raise
+            update_track(
+                token,
+                edit_id,
+                track_name="wear:internal",
+                version_code=wear_vc,
+                release_name=f"{wear_version_name} ({wear_vc})",
+                notes="Fix standalone watch token rotation, camera ACK verification, Sound + Light standalone support, and live status sync.",
+            )
+
+        print("4. Committing edit to Google Play Console...")
+        commit_res = api_request(
+            token,
+            "POST",
+            f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}:commit",
+        )
+        print("==========================================================")
+        print(f"✅ PUBLISHED SUCCESSFULLY TO GOOGLE PLAY! (Edit {commit_res.get('id')})")
+        print("==========================================================")
+    except Exception:
+        print(f"ERROR encountered — deleting uncommitted edit {edit_id}...")
+        try:
+            api_request(
+                token,
+                "DELETE",
+                f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE_NAME}/edits/{edit_id}",
+            )
+            print(f"   ✓ Cleaned up edit {edit_id}.")
+        except Exception as cleanup_err:
+            print(f"   ⚠️ Failed to delete edit {edit_id}: {cleanup_err}")
+        raise
 
 
 if __name__ == "__main__":
